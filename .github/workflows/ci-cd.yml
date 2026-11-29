@@ -130,7 +130,7 @@ jobs:
 
       - name: Map short SHA image tags into Kubernetes manifestss
         run: |
-          find villa-agency-cloud/k8s-manifests -type f \( -name "*.yaml" -o -name "*.yml" \) -exec sed -i \
+          find k8s-manifests -type f \( -name "*.yaml" -o -name "*.yml" \) -exec sed -i \
             -e "s|\(${ECR_REGISTRY}/villa-frontend\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
             -e "s|\(${ECR_REGISTRY}/villa-enquiry-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
             -e "s|\(${ECR_REGISTRY}/villa-agent-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
@@ -141,7 +141,7 @@ jobs:
 
       - name: Deploy manifests & verify rollouts
         run: |
-          kubectl apply -f villa-agency-cloud/k8s-manifests/
+          kubectl apply -f k8s-manifests/
           kubectl rollout restart deployment/villa-frontend-blue
           kubectl rollout restart deployment/villa-frontend-green
           kubectl rollout restart deployment/enquiry-service
