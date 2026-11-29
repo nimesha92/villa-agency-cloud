@@ -1,0 +1,150 @@
+name: Villa Agency CI/CD to AWS EKS
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: villa-agency-cicd-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: 774200943953.dkr.ecr.us-east-1.amazonaws.com
+  EKS_CLUSTER_NAME: villa-agency-eks
+  AWS_ROLE_ARN: arn:aws:iam::774200943953:role/GitHubActionsVillaEKSDeployRole
+
+jobs:
+  build-and-push:
+    name: CI - Build & Push Images to ECR
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set short commit SHA
+        run: echo "SHORT_SHA=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Debug GitHub OIDC identity claim
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ secrets.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ secrets.ACTIONS_ID_TOKEN_REQUEST_URL }}
+        run: |
+          TOKEN_JSON=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com")
+          JWT=$(echo "$TOKEN_JSON" | jq -r '.value')
+          PAYLOAD=$(echo "$JWT" | cut -d '.' -f2 | tr '_-' '/+' | awk '{len=length($0)%4; if(len==2)$0=$0"=="; else if(len==3)$0=$0"="; print}')
+          echo "$PAYLOAD" | base64 -d | jq '{sub: .sub, aud: .aud, repository: .repository, ref: .ref, actor: .actor}'
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push villa-frontend
+        uses: docker/build-push-action@v5
+        with:
+          context: ./villa-agency-cloud/frontend
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ env.ECR_REGISTRY }}/villa-frontend:${{ env.SHORT_SHA }}
+            ${{ env.ECR_REGISTRY }}/villa-frontend:latest
+
+      - name: Build and push enquiry-service
+        uses: docker/build-push-action@v5
+        with:
+          context: ./villa-agency-cloud/enquiry-service
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ env.ECR_REGISTRY }}/villa-enquiry-service:${{ env.SHORT_SHA }}
+            ${{ env.ECR_REGISTRY }}/villa-enquiry-service:latest
+
+      - name: Build and push agent-service
+        uses: docker/build-push-action@v5
+        with:
+          context: ./villa-agency-cloud/agent-service
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ env.ECR_REGISTRY }}/villa-agent-service:${{ env.SHORT_SHA }}
+            ${{ env.ECR_REGISTRY }}/villa-agent-service:latest
+
+      - name: Build and push analytics-service
+        uses: docker/build-push-action@v5
+        with:
+          context: ./villa-agency-cloud/analytics-service
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ env.ECR_REGISTRY }}/villa-analytics-service:${{ env.SHORT_SHA }}
+            ${{ env.ECR_REGISTRY }}/villa-analytics-service:latest
+
+      - name: Build and push property-service
+        uses: docker/build-push-action@v5
+        with:
+          context: ./villa-agency-cloud/property-service
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ env.ECR_REGISTRY }}/villa-property-service:${{ env.SHORT_SHA }}
+            ${{ env.ECR_REGISTRY }}/villa-property-service:latest
+
+  deploy-to-eks:
+    name: CD - Deploy to AWS EKS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set short commit SHA
+        run: echo "SHORT_SHA=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for EKS
+        run: |
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name ${{ env.EKS_CLUSTER_NAME }}
+
+      - name: Map short SHA image tags into Kubernetes manifestss
+        run: |
+          find villa-agency-cloud/k8s-manifests -type f \( -name "*.yaml" -o -name "*.yml" \) -exec sed -i \
+            -e "s|\(${ECR_REGISTRY}/villa-frontend\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
+            -e "s|\(${ECR_REGISTRY}/villa-enquiry-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
+            -e "s|\(${ECR_REGISTRY}/villa-agent-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
+            -e "s|\(${ECR_REGISTRY}/villa-analytics-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
+            -e "s|\(${ECR_REGISTRY}/villa-property-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
+            {} +
+          grep -rn "${ECR_REGISTRY}/" villa-agency-cloud/k8s-manifests/ || true
+
+      - name: Deploy manifests & verify rollouts
+        run: |
+          kubectl apply -f villa-agency-cloud/k8s-manifests/
+          kubectl rollout restart deployment/villa-frontend-blue
+          kubectl rollout restart deployment/villa-frontend-green
+          kubectl rollout restart deployment/enquiry-service
+          kubectl rollout status deployment/villa-frontend-blue
+          kubectl rollout status deployment/villa-frontend-green
+          kubectl rollout status deployment/enquiry-service
