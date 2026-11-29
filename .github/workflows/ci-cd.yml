@@ -52,7 +52,7 @@ jobs:
       - name: Build and push villa-frontend
         uses: docker/build-push-action@v5
         with:
-          context: ./villa-agency-cloud/frontend
+          context: ./frontend
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -63,7 +63,7 @@ jobs:
       - name: Build and push enquiry-service
         uses: docker/build-push-action@v5
         with:
-          context: ./villa-agency-cloud/enquiry-service
+          context: ./enquiry-service
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -74,7 +74,7 @@ jobs:
       - name: Build and push agent-service
         uses: docker/build-push-action@v5
         with:
-          context: ./villa-agency-cloud/agent-service
+          context: ./agent-service
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -85,7 +85,7 @@ jobs:
       - name: Build and push analytics-service
         uses: docker/build-push-action@v5
         with:
-          context: ./villa-agency-cloud/analytics-service
+          context: ./analytics-service
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -96,7 +96,7 @@ jobs:
       - name: Build and push property-service
         uses: docker/build-push-action@v5
         with:
-          context: ./villa-agency-cloud/property-service
+          context: ./property-service
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
