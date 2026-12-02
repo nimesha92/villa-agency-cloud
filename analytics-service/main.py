@@ -1,11 +1,14 @@
 import os
 import json
+import logging
 import requests
 
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, ConfigDict
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("analytics-service")
 
 CLICKHOUSE_URL = os.getenv(
     "CLICKHOUSE_URL",
@@ -20,7 +23,9 @@ app = FastAPI(title="Analytics Service")
 
 
 class Event(BaseModel):
-    property_id: Optional[int] = None
+    model_config = ConfigDict(extra="ignore")
+
+    property_id: int = 0
     property_category: str
     event_type: str
 
@@ -35,12 +40,8 @@ def health():
 
 @app.post("/track")
 def track(event: Event):
-
     data = event.model_dump()
-
-    data["timestamp"] = datetime.now(
-        timezone.utc
-    ).strftime("%Y-%m-%d %H:%M:%S")
+    data["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     try:
         response = requests.post(
@@ -53,7 +54,6 @@ def track(event: Event):
             data=json.dumps(data) + "\n",
             timeout=10
         )
-
         response.raise_for_status()
 
         return {
@@ -61,8 +61,11 @@ def track(event: Event):
             "event": data
         }
 
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        body_detail = exc.response.text.strip() if getattr(exc, "response", None) is not None else ""
+        detail = f"ClickHouse connection failed: {body_detail or str(exc)}"
+        logger.error(detail)
         raise HTTPException(
             status_code=503,
-            detail="ClickHouse connection failed"
+            detail=detail
         )
