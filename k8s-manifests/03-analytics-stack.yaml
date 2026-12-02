@@ -57,6 +57,8 @@ spec:
         env:
         - name: CLICKHOUSE_URL
           value: "http://clickhouse-service.default.svc.cluster.local:8123/"
+        - name: CLICKHOUSE_DB
+          value: events
         ports:
         - containerPort: 8000
 ---
