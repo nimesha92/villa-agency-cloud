@@ -5,6 +5,7 @@ import requests
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from typing import Optional
 
 CLICKHOUSE_URL = os.getenv(
     "CLICKHOUSE_URL",
@@ -19,7 +20,7 @@ app = FastAPI(title="Analytics Service")
 
 
 class Event(BaseModel):
-    property_id: int
+    property_id: Optional[int] = None
     property_category: str
     event_type: str
 
