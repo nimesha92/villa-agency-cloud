@@ -1,59 +1,67 @@
 import os
+import json
+import requests
+
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, text
-from sqlalchemy.orm import declarative_base, sessionmaker
-from fastapi.middleware.cors import CORSMiddleware
-DATABASE_URL = os.environ["DATABASE_URL"]
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=3,
-                       max_overflow=2, pool_recycle=1800,
-                       connect_args={"connect_timeout": 10})
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
-Base = declarative_base()
 
-class EventDB(Base):
-    __tablename__ = "events"
-    event_id = Column(Integer, primary_key=True)
-    event_type = Column(String, nullable=False)
-    property_category = Column(String, nullable=False)
-    page_url = Column(String, nullable=False)
-    session_id = Column(String, nullable=False)
-    engagement_value = Column(String, nullable=False)
-    timestamp = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+CLICKHOUSE_URL = os.getenv(
+    "CLICKHOUSE_URL",
+    "http://clickhouse-service.default.svc.cluster.local:8123/"
+)
 
-Base.metadata.create_all(bind=engine)
-app = FastAPI(title="Villa Web Analytics Collector")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+CLICKHOUSE_DB = os.getenv("CLICKHOUSE_DB", "default")
+CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
+CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "")
 
-class AnalyticsEvent(BaseModel):
+app = FastAPI(title="Analytics Service")
+
+
+class Event(BaseModel):
+    property_id: int
+    property_category: str
     event_type: str
-    property_category: str = "General"
-    page_url: str = "/"
-    session_id: str = "anon"
-    engagement_value: str = ""
+
 
 @app.get("/health")
 def health():
-    return {"status": "healthy", "service": "analytics-service"}
+    return {
+        "status": "healthy",
+        "service": "analytics-service"
+    }
+
 
 @app.post("/track")
-def track_event(event: AnalyticsEvent):
-    with SessionLocal() as db:
-        row = EventDB(**event.model_dump())
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-        return {"status": "recorded", "event_id": row.event_id}
+def track(event: Event):
 
-@app.get("/ready")
-def ready():
-    from sqlalchemy import text
-    from sqlalchemy.exc import SQLAlchemyError
-    from fastapi import HTTPException
+    data = event.model_dump()
+
+    data["timestamp"] = datetime.now(
+        timezone.utc
+    ).strftime("%Y-%m-%d %H:%M:%S")
+
     try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except SQLAlchemyError:
-        raise HTTPException(status_code=503, detail="Database unavailable")
-    return {"status": "ready"}
+        response = requests.post(
+            CLICKHOUSE_URL,
+            params={
+                "database": CLICKHOUSE_DB,
+                "query": "INSERT INTO events FORMAT JSONEachRow"
+            },
+            auth=(CLICKHOUSE_USER, CLICKHOUSE_PASSWORD),
+            data=json.dumps(data) + "\n",
+            timeout=10
+        )
+
+        response.raise_for_status()
+
+        return {
+            "status": "success",
+            "event": data
+        }
+
+    except requests.RequestException:
+        raise HTTPException(
+            status_code=503,
+            detail="ClickHouse connection failed"
+        )
