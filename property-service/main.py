@@ -4,11 +4,11 @@ from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Float
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./properties.db")
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+DATABASE_URL = os.environ["DATABASE_URL"]
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=3,
+                       max_overflow=2, pool_recycle=1800,
+                       connect_args={"connect_timeout": 10})
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 Base = declarative_base()
 
 class PropertyDB(Base):
@@ -45,17 +45,29 @@ def health():
 
 @app.post("/properties")
 def create_property(prop: PropertyCreate):
-    db = SessionLocal()
-    new_prop = PropertyDB(**prop.model_dump())
-    db.add(new_prop)
-    db.commit()
-    db.refresh(new_prop)
-    db.close()
-    return new_prop
+    with SessionLocal() as db:
+        new_prop = PropertyDB(**prop.model_dump())
+        db.add(new_prop)
+        db.commit()
+        db.refresh(new_prop)
+
+        return new_prop
 
 @app.get("/properties")
 def list_properties():
-    db = SessionLocal()
-    items = db.query(PropertyDB).all()
-    db.close()
-    return items
+    with SessionLocal() as db:
+        items = db.query(PropertyDB).all()
+
+        return items
+
+@app.get("/ready")
+def ready():
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from fastapi import HTTPException
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"status": "ready"}

@@ -4,11 +4,11 @@ from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./agents.db")
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+DATABASE_URL = os.environ["DATABASE_URL"]
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=3,
+                       max_overflow=2, pool_recycle=1800,
+                       connect_args={"connect_timeout": 10})
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 Base = declarative_base()
 
 class AgentDB(Base):
@@ -37,17 +37,29 @@ def health():
 
 @app.post("/agents")
 def create_agent(agent: AgentCreate):
-    db = SessionLocal()
-    new_agent = AgentDB(**agent.model_dump())
-    db.add(new_agent)
-    db.commit()
-    db.refresh(new_agent)
-    db.close()
-    return new_agent
+    with SessionLocal() as db:
+        new_agent = AgentDB(**agent.model_dump())
+        db.add(new_agent)
+        db.commit()
+        db.refresh(new_agent)
+
+        return new_agent
 
 @app.get("/agents")
 def list_agents():
-    db = SessionLocal()
-    items = db.query(AgentDB).all()
-    db.close()
-    return items
+    with SessionLocal() as db:
+        items = db.query(AgentDB).all()
+
+        return items
+
+@app.get("/ready")
+def ready():
+    from sqlalchemy import text
+    from sqlalchemy.exc import SQLAlchemyError
+    from fastapi import HTTPException
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"status": "ready"}
