@@ -55,8 +55,8 @@ spec:
       - name: analytics-service
         image: 774200943953.dkr.ecr.us-east-1.amazonaws.com/villa-analytics-service:v1
         env:
-          - name: CLICKHOUSE_URL
-            value: "http://clickhouse-service.default.svc.cluster.local:8123/"
+        - name: CLICKHOUSE_URL
+          value: "http://clickhouse-service.default.svc.cluster.local:8123/"
         ports:
         - containerPort: 8000
 ---
