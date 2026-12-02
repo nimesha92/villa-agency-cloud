@@ -60,15 +60,15 @@ spec:
           - name: CLICKHOUSE_DB
             value: "default"
           - name: CLICKHOUSE_USER
-              valueFrom:
-                secretKeyRef:
-                  name: clickhouse-secret
-                  key: CLICKHOUSE_USER
+            valueFrom:
+              secretKeyRef:
+                name: clickhouse-secret
+                key: CLICKHOUSE_USER
           - name: CLICKHOUSE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: clickhouse-secret
-                  key: CLICKHOUSE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: clickhouse-secret
+                key: CLICKHOUSE_PASSWORD
         ports:
         - containerPort: 8000
 ---
