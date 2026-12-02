@@ -95,8 +95,13 @@ spec:
             secretKeyRef:
               name: villa-db-secret
               key: DATABASE_URL
+        - name: SERVERLESS_WEBHOOK_URL
+          valueFrom:
+            secretKeyRef:
+              name: villa-db-secret
+              key: SERVERLESS_WEBHOOK_URL
         - name: ENQUIRY_THRESHOLD
-          value: "10"
+          value: "4"
         ports:
         - containerPort: 8000
 ---

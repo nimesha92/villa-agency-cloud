@@ -14,7 +14,7 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 Base = declarative_base()
 
 SERVERLESS_WEBHOOK_URL = os.getenv("SERVERLESS_WEBHOOK_URL", "")
-ENQUIRY_THRESHOLD = int(os.getenv("ENQUIRY_THRESHOLD", "10"))
+ENQUIRY_THRESHOLD = int(os.getenv("ENQUIRY_THRESHOLD", "4"))
 
 class EnquiryDB(Base):
     __tablename__ = "enquiries"
