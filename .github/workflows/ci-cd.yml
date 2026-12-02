@@ -137,7 +137,7 @@ jobs:
             -e "s|\(${ECR_REGISTRY}/villa-analytics-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
             -e "s|\(${ECR_REGISTRY}/villa-property-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
             {} +
-          grep -rn "${ECR_REGISTRY}/" villa-agency-cloud/k8s-manifests/ || true
+          grep -rn "${ECR_REGISTRY}/" k8s-manifests/ || true
 
       - name: Deploy manifests & verify rollouts
         run: |
