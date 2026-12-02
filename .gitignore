@@ -1,1 +1,2 @@
 k8s-manifests/secret.yaml
+k8s-manifests/albsa.yaml
