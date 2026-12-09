@@ -27,10 +27,6 @@ env:
 
 jobs:
 
-  # ==========================================
-  # CI - Build and Push Docker Images
-  # ==========================================
-
   build:
     if: inputs.action != 'rollback'
     runs-on: ubuntu-latest
@@ -74,9 +70,6 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-  # ==========================================
-  # CD - Deploy to EKS
-  # ==========================================
 
   deploy:
     needs: build
@@ -104,9 +97,6 @@ jobs:
             --name "$EKS_CLUSTER_NAME" \
             --region "$AWS_REGION"
 
-      # ======================================
-      # Install Shared Infrastructure
-      # ======================================
 
       - name: Deploy ClickHouse and Metabase
         if: env.ACTION == 'deploy'
@@ -139,9 +129,6 @@ jobs:
               ORDER BY (timestamp, property_id)
             "
 
-      # ======================================
-      # Initialize and Deploy Blue Green
-      # ======================================
 
       - name: Blue Green Deployment
         shell: bash
@@ -333,18 +320,10 @@ jobs:
           echo "Production: $TARGET"
           echo "Rollback: $ACTIVE"
 
-      # ======================================
-      # Install ALB Ingress
-      # ======================================
-
       - name: Deploy ALB Ingress
         if: env.ACTION == 'deploy'
         run: |
           kubectl apply -f k8s-manifests/06-ingress.yaml
-
-      # ======================================
-      # Deployment Summary
-      # ======================================
 
       - name: Deployment Status
         if: always()
