@@ -1,33 +1,56 @@
-name: Villa Agency CI/CD to AWS EKS
+name: Villa Agency Blue Green CI/CD
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
 
 concurrency:
-  group: villa-agency-cicd-${{ github.ref }}
-  cancel-in-progress: true
+  group: villa-agency-production
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
 
 env:
   AWS_REGION: us-east-1
   ECR_REGISTRY: 774200943953.dkr.ecr.us-east-1.amazonaws.com
   EKS_CLUSTER_NAME: villa-agency-eks
   AWS_ROLE_ARN: arn:aws:iam::774200943953:role/GitHubActionsVillaEKSDeployRole
+  SERVICES: villa-frontend property-service agent-service enquiry-service analytics-service
 
 jobs:
-  build-and-push:
-    name: CI - Build & Push Images to ECR
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
 
-      - name: Set short commit SHA
-        run: echo "SHORT_SHA=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+  # ==========================================
+  # CI - Build and Push Docker Images
+  # ==========================================
+
+  build:
+    if: inputs.action != 'rollback'
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        service:
+          - frontend
+          - property-service
+          - agent-service
+          - enquiry-service
+          - analytics-service
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Debug GitHub OIDC identity claims
         env:
@@ -39,112 +62,279 @@ jobs:
           PAYLOAD=$(echo "$JWT" | cut -d '.' -f2 | tr '_-' '/+' | awk '{len=length($0)%4; if(len==2)$0=$0"=="; else if(len==3)$0=$0"="; print}')
           echo "$PAYLOAD" | base64 -d | jq '{sub: .sub, aud: .aud, repository: .repository, ref: .ref, actor: .actor}'
 
-      - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ env.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build and push villa-frontend
+      - name: Build and Push
         uses: docker/build-push-action@v5
         with:
-          context: ./frontend
+          context: ./${{ matrix.service }}
           push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.ECR_REGISTRY }}/villa-frontend:${{ env.SHORT_SHA }}
-            ${{ env.ECR_REGISTRY }}/villa-frontend:latest
+          tags: ${{ env.ECR_REGISTRY }}/villa-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-      - name: Build and push enquiry-service
-        uses: docker/build-push-action@v5
-        with:
-          context: ./enquiry-service
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.ECR_REGISTRY }}/villa-enquiry-service:${{ env.SHORT_SHA }}
-            ${{ env.ECR_REGISTRY }}/villa-enquiry-service:latest
+  # ==========================================
+  # CD - Deploy to EKS
+  # ==========================================
 
-      - name: Build and push agent-service
-        uses: docker/build-push-action@v5
-        with:
-          context: ./agent-service
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.ECR_REGISTRY }}/villa-agent-service:${{ env.SHORT_SHA }}
-            ${{ env.ECR_REGISTRY }}/villa-agent-service:latest
+  deploy:
+    needs: build
+    if: |
+      always() && !cancelled() &&
+      (needs.build.result == 'success' || inputs.action == 'rollback')
 
-      - name: Build and push analytics-service
-        uses: docker/build-push-action@v5
-        with:
-          context: ./analytics-service
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.ECR_REGISTRY }}/villa-analytics-service:${{ env.SHORT_SHA }}
-            ${{ env.ECR_REGISTRY }}/villa-analytics-service:latest
-
-      - name: Build and push property-service
-        uses: docker/build-push-action@v5
-        with:
-          context: ./property-service
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.ECR_REGISTRY }}/villa-property-service:${{ env.SHORT_SHA }}
-            ${{ env.ECR_REGISTRY }}/villa-property-service:latest
-
-  deploy-to-eks:
-    name: CD - Deploy to AWS EKS
-    needs: build-and-push
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
+    timeout-minutes: 40
+
+    env:
+      ACTION: ${{ inputs.action || 'deploy' }}
+
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set short commit SHA
-        run: echo "SHORT_SHA=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
-
-      - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Update kubeconfig for EKS
+      - name: Connect to EKS
         run: |
-          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name ${{ env.EKS_CLUSTER_NAME }}
+          aws eks update-kubeconfig \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION"
 
-      - name: Map short SHA image tags into Kubernetes manifestss
-        run: |
-          find k8s-manifests -type f \( -name "*.yaml" -o -name "*.yml" \) -exec sed -i \
-            -e "s|\(${ECR_REGISTRY}/villa-frontend\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
-            -e "s|\(${ECR_REGISTRY}/villa-enquiry-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
-            -e "s|\(${ECR_REGISTRY}/villa-agent-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
-            -e "s|\(${ECR_REGISTRY}/villa-analytics-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
-            -e "s|\(${ECR_REGISTRY}/villa-property-service\):[^[:space:]\"']*|\1:${SHORT_SHA}|g" \
-            {} +
-          grep -rn "${ECR_REGISTRY}/" k8s-manifests/ || true
+      # ======================================
+      # Install Shared Infrastructure
+      # ======================================
 
-      - name: Deploy manifests & verify rollouts
+      - name: Deploy ClickHouse and Metabase
+        if: env.ACTION == 'deploy'
         run: |
-          kubectl apply -f k8s-manifests/
-          kubectl rollout restart deployment/villa-frontend-blue
-          kubectl rollout restart deployment/villa-frontend-green
-          kubectl rollout restart deployment/enquiry-service
-          kubectl rollout status deployment/villa-frontend-blue
-          kubectl rollout status deployment/villa-frontend-green
-          kubectl rollout status deployment/enquiry-service
+          kubectl create -f k8s-manifests/03-analytics-stack.yaml \
+            --dry-run=client -o json |
+            jq '.items[] | select(
+              .metadata.name == "clickhouse-server" or
+              .metadata.name == "clickhouse-service"
+            )' | kubectl apply -f -
+
+          kubectl apply -f k8s-manifests/05-metabase.yaml
+
+          kubectl rollout status deploy/clickhouse-server --timeout=300s
+          kubectl rollout status deploy/metabase-server --timeout=300s
+
+      # ======================================
+      # Initialize and Deploy Blue Green
+      # ======================================
+
+      - name: Blue Green Deployment
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          svc() {
+            [[ "$1" == villa-frontend ]] &&
+              echo villa-frontend-service || echo "$1"
+          }
+
+          switch() {
+            kubectl patch svc "$(svc "$1")" --type merge \
+              -p "{\"spec\":{\"selector\":{\"version\":\"$2\"}}}"
+          }
+
+          # Create missing resources from existing manifests.
+          # Never overwrite existing deployments or selectors.
+
+          if [[ "$ACTION" == deploy ]]; then
+            for FILE in \
+              02-backend-services.yaml \
+              03-analytics-stack.yaml \
+              04-frontend-blue-green.yaml; do
+
+              kubectl create -f "k8s-manifests/$FILE" \
+                --dry-run=client -o json |
+                jq -c '.items[]' |
+                while read -r RESOURCE; do
+
+                  NAME=$(jq -r '.metadata.name' <<< "$RESOURCE")
+                  KIND=$(jq -r '.kind' <<< "$RESOURCE")
+
+                  if [[ -z "$(kubectl get "$KIND" "$NAME" \
+                    --ignore-not-found -o name)" ]]; then
+
+                    # Use the newly built image for initial deployment.
+                    echo "$RESOURCE" |
+                      jq --arg registry "$ECR_REGISTRY" \
+                         --arg sha "$GITHUB_SHA" '
+                        if .kind == "Deployment" then
+                          .spec.template.spec.containers |= map(
+                            if (.image | startswith($registry + "/villa-"))
+                            then .image = (
+                              (.image | split(":")[0]) + ":" + $sha
+                            )
+                            else .
+                            end
+                          )
+                        else .
+                        end
+                      ' | kubectl create -f -
+                  fi
+                done
+            done
+          fi
+
+          # Detect active and inactive environments.
+
+          ACTIVE=$(kubectl get svc villa-frontend-service \
+            -o jsonpath='{.spec.selector.version}')
+
+          case "$ACTIVE" in
+            blue) TARGET=green ;;
+            green) TARGET=blue ;;
+            *) exit 1 ;;
+          esac
+
+          echo "Active: $ACTIVE | Target: $TARGET"
+
+          # Initialize backend blue-green deployments.
+
+          if [[ "$ACTION" == deploy ]]; then
+            for APP in $SERVICES; do
+              [[ "$APP" == villa-frontend ]] && continue
+
+              CURRENT=$(kubectl get svc "$APP" \
+                -o jsonpath='{.spec.selector.version}')
+
+              if [[ -z "$CURRENT" ]]; then
+
+                # Create only the active color first.
+                # Then restrict the production Service.
+
+                for COLOR in "$ACTIVE" "$TARGET"; do
+                  if [[ -z "$(kubectl get deploy "$APP-$COLOR" \
+                    --ignore-not-found -o name)" ]]; then
+
+                    kubectl get deploy "$APP" -o json |
+                      jq --arg c "$COLOR" '
+                        .metadata = {
+                          name: (.metadata.name + "-" + $c)
+                        } |
+                        del(.status) |
+                        .spec.selector.matchLabels.version = $c |
+                        .spec.template.metadata.labels.version = $c |
+                        .spec.replicas = 1
+                      ' | kubectl create -f -
+                  fi
+
+                  if [[ "$COLOR" == "$ACTIVE" ]]; then
+                    kubectl rollout status deploy/"$APP-$COLOR" \
+                      --timeout=300s
+
+                    switch "$APP" "$ACTIVE"
+                  fi
+                done
+              fi
+
+              # Recover if initialization stopped halfway.
+              if [[ -z "$(kubectl get deploy "$APP-$TARGET" \
+                --ignore-not-found -o name)" ]]; then
+
+                kubectl get deploy "$APP-$ACTIVE" -o json |
+                  jq --arg c "$TARGET" --arg app "$APP" '
+                    .metadata = {name: ($app + "-" + $c)} |
+                    del(.status) |
+                    .spec.selector.matchLabels.version = $c |
+                    .spec.template.metadata.labels.version = $c
+                  ' | kubectl create -f -
+              fi
+
+              if [[ -n "$(kubectl get deploy "$APP" \
+                --ignore-not-found -o name)" ]]; then
+                kubectl scale deploy/"$APP" --replicas=0
+              fi
+            done
+          fi
+
+          # Verify all services have the same active color.
+
+          for APP in $SERVICES; do
+            [[ "$(kubectl get svc "$(svc "$APP")" \
+              -o jsonpath='{.spec.selector.version}')" == "$ACTIVE" ]]
+          done
+
+          # Deploy new images or select previous release.
+
+          if [[ "$ACTION" == deploy ]]; then
+
+            kubectl annotate svc villa-frontend-service \
+              release/rollback-color=invalid --overwrite
+
+            for APP in $SERVICES; do
+              kubectl set image deploy/"$APP-$TARGET" \
+                "*=$ECR_REGISTRY/villa-${APP#villa-}:$GITHUB_SHA"
+            done
+
+          else
+
+            [[ "$(kubectl get svc villa-frontend-service \
+              -o jsonpath='{.metadata.annotations.release/rollback-color}')" == "$TARGET" ]]
+
+          fi
+
+          # Wait for all candidate deployments.
+
+          for APP in $SERVICES; do
+            kubectl rollout status deploy/"$APP-$TARGET" \
+              --timeout=300s
+          done
+
+          # Restore previous selectors if switching fails.
+
+          rollback() {
+            trap - ERR INT TERM
+
+            for APP in $SERVICES; do
+              switch "$APP" "$ACTIVE" ||
+                echo "Rollback failed: $APP"
+            done
+
+            exit 1
+          }
+
+          trap rollback ERR INT TERM
+
+          # Switch production traffic.
+
+          for APP in $SERVICES; do
+            switch "$APP" "$TARGET"
+          done
+
+          kubectl annotate svc villa-frontend-service \
+            "release/rollback-color=$ACTIVE" --overwrite
+
+          trap - ERR INT TERM
+
+          echo "Production: $TARGET"
+          echo "Rollback: $ACTIVE"
+
+      # ======================================
+      # Install ALB Ingress
+      # ======================================
+
+      - name: Deploy ALB Ingress
+        if: env.ACTION == 'deploy'
+        run: |
+          kubectl apply -f k8s-manifests/06-ingress.yaml
+
+      # ======================================
+      # Deployment Summary
+      # ======================================
+
+      - name: Deployment Status
+        if: always()
+        run: |
+          kubectl get deployments
+          kubectl get pods -L version
+          kubectl get services
+          kubectl get ingress
+
