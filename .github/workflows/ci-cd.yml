@@ -126,6 +126,19 @@ jobs:
           kubectl exec deployment/clickhouse-server -- \
             clickhouse-client --query "CREATE DATABASE IF NOT EXISTS events"
 
+          kubectl exec deployment/clickhouse-server -- \
+            clickhouse-client --query "
+              CREATE TABLE IF NOT EXISTS events.events
+              (
+                  property_id Int64,
+                  property_category String,
+                  event_type String,
+                  timestamp DateTime('UTC')
+              )
+              ENGINE = MergeTree()
+              ORDER BY (timestamp, property_id)
+            "
+
       # ======================================
       # Initialize and Deploy Blue Green
       # ======================================
