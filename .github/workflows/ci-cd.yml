@@ -123,6 +123,9 @@ jobs:
           kubectl rollout status deploy/clickhouse-server --timeout=300s
           kubectl rollout status deploy/metabase-server --timeout=300s
 
+          kubectl exec deployment/clickhouse-server -- \
+            clickhouse-client --query "CREATE DATABASE IF NOT EXISTS events"
+
       # ======================================
       # Initialize and Deploy Blue Green
       # ======================================
