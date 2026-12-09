@@ -113,7 +113,7 @@ jobs:
         run: |
           kubectl create -f k8s-manifests/03-analytics-stack.yaml \
             --dry-run=client -o json |
-            jq '.items[] | select(
+            jq 'select(
               .metadata.name == "clickhouse-server" or
               .metadata.name == "clickhouse-service"
             )' | kubectl apply -f -
