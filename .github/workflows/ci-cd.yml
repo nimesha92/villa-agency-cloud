@@ -103,7 +103,7 @@ jobs:
         run: |
           kubectl create -f k8s-manifests/03-analytics-stack.yaml \
             --dry-run=client -o json |
-            jq 'select(
+            jq 'if .kind == "List" then .items[] else . end | select(
               .metadata.name == "clickhouse-server" or
               .metadata.name == "clickhouse-service"
             )' | kubectl apply -f -
@@ -156,11 +156,21 @@ jobs:
 
               kubectl create -f "k8s-manifests/$FILE" \
                 --dry-run=client -o json |
-                jq -c '.' |
+                jq -c 'if .kind == "List" then .items[] else . end' |
                 while read -r RESOURCE; do
 
                   NAME=$(jq -r '.metadata.name' <<< "$RESOURCE")
                   KIND=$(jq -r '.kind' <<< "$RESOURCE")
+
+                  if [[ "$KIND" == Deployment ]]; then
+                    case "$NAME" in
+                      property-service|agent-service|enquiry-service|analytics-service)
+                        if kubectl get deploy "$NAME-blue" "$NAME-green" >/dev/null 2>&1; then
+                          continue
+                        fi
+                        ;;
+                    esac
+                  fi
 
                   if [[ -z "$(kubectl get "$KIND" "$NAME" \
                     --ignore-not-found -o name)" ]]; then
@@ -230,6 +240,7 @@ jobs:
                   fi
 
                   if [[ "$COLOR" == "$ACTIVE" ]]; then
+                    kubectl scale deploy/"$APP-$COLOR" --replicas=1
                     kubectl rollout status deploy/"$APP-$COLOR" \
                       --timeout=300s
 
@@ -251,10 +262,6 @@ jobs:
                   ' | kubectl create -f -
               fi
 
-              if [[ -n "$(kubectl get deploy "$APP" \
-                --ignore-not-found -o name)" ]]; then
-                kubectl scale deploy/"$APP" --replicas=0
-              fi
             done
           fi
 
@@ -263,6 +270,12 @@ jobs:
           for APP in $SERVICES; do
             [[ "$(kubectl get svc "$(svc "$APP")" \
               -o jsonpath='{.spec.selector.version}')" == "$ACTIVE" ]]
+          done
+
+          # Restore active deployments before preparing the candidate.
+          for APP in $SERVICES; do
+            kubectl scale deploy/"$APP-$ACTIVE" --replicas=1
+            kubectl rollout status deploy/"$APP-$ACTIVE" --timeout=300s
           done
 
           # Deploy new images or select previous release.
@@ -287,6 +300,7 @@ jobs:
           # Wait for all candidate deployments.
 
           for APP in $SERVICES; do
+            kubectl scale deploy/"$APP-$TARGET" --replicas=1
             kubectl rollout status deploy/"$APP-$TARGET" \
               --timeout=300s
           done
@@ -317,6 +331,14 @@ jobs:
 
           trap - ERR INT TERM
 
+          # Remove legacy deployments only after successful traffic switching.
+          if [[ "$ACTION" == deploy ]]; then
+            for APP in $SERVICES; do
+              [[ "$APP" == villa-frontend ]] && continue
+              kubectl delete deployment "$APP" --ignore-not-found
+            done
+          fi
+
           echo "Production: $TARGET"
           echo "Rollback: $ACTIVE"
 
@@ -332,4 +354,3 @@ jobs:
           kubectl get pods -L version
           kubectl get services
           kubectl get ingress
-
