@@ -20,6 +20,7 @@ CLICKHOUSE_USER = os.getenv("CLICKHOUSE_USER", "default")
 CLICKHOUSE_PASSWORD = os.getenv("CLICKHOUSE_PASSWORD", "")
 
 app = FastAPI(title="Analytics Service")
+#test
 
 
 class Event(BaseModel):
